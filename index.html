@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pulse Keeper - Original Game</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background: #111;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            color: white;
+            overflow: hidden;
+        }
+        #gameContainer {
+            position: relative;
+        }
+        canvas {
+            background: #0a0a1a;
+            border: 2px solid #334;
+            border-radius: 10px;
+            box-shadow: 0 0 30px rgba(0, 100, 255, 0.2);
+            cursor: crosshair;
+        }
+        #ui {
+            position: absolute;
+            top: 15px;
+            left: 15px;
+            pointer-events: none;
+        }
+        .text-glow {
+            text-shadow: 0 0 10px currentColor;
+        }
+        #energyBarContainer {
+            width: 150px;
+            height: 10px;
+            background: #333;
+            border-radius: 5px;
+            margin-top: 5px;
+            overflow: hidden;
+        }
+        #energyBar {
+            width: 100%;
+            height: 100%;
+            background: #00ffff;
+            box-shadow: 0 0 10px #00ffff;
+            transition: width 0.1s;
+        }
+        #overlay {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.8);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            border-radius: 10px;
+            pointer-events: none; /* Ensures clicks pass through to the document/canvas */
+        }
+        h1 { margin: 0 0 10px 0; color: #00ffff; }
+        p { text-align: center; max-width: 80%; line-height: 1.5; color: #aaa; }
+        #watermark {
+            position: absolute;
+            bottom: 10px;
+            right: 10px;
+            font-size: 12px;
+            color: rgba(255, 255, 255, 0.4);
+            pointer-events: none;
+            text-shadow: 0 0 5px rgba(0, 100, 255, 0.2);
+        }
+    </style>
+</head>
+<body>
+
+    <div id="gameContainer">
+        <canvas id="gameCanvas" width="400" height="600"></canvas>
+        <div id="ui">
+            <div style="font-size: 24px; font-weight: bold; color: #00ffaa;" class="text-glow">Score: <span id="score">0</span></div>
+            <div id="energyBarContainer">
+                <div id="energyBar"></div>
+            </div>
+        </div>
+        <div id="overlay">
+            <h1 class="text-glow">PULSE KEEPER</h1>
+            <p>Click to create a shockwave.<br>Push the core into <b>Green Diamonds</b>.<br>Avoid <b>Red Spikes</b>.<br>Watch your Energy bar!</p>
+            <p style="color: white; font-weight: bold; margin-top: 20px;">Click to Start</p>
+        </div>
+        <div id="watermark">made by Saumy Mishra</div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById("gameCanvas");
+        const ctx = canvas.getContext("2d");
+        
+        // Game State
+        let gameState = 'start'; // start, playing, gameover
+        let score = 0;
+        let frames = 0;
+        
+        // Energy (Mana) System
+        const maxEnergy = 100;
+        let energy = 100;
+        const energyCost = 20; // Cost per click
+        const energyRegen = 0.4; // Regen per frame
+
+        // The Core (Player Object)
+        const core = {
+            x: 200,
+            y: 300,
+            vx: 0,
+            vy: 0,
+            radius: 12,
+            gravity: 0.15,
+            friction: 0.98, // Air resistance
+            
+            update: function() {
+                this.vy += this.gravity;
+                
+                // Apply velocities
+                this.x += this.vx;
+                this.y += this.vy;
+                
+                // Apply friction
+                this.vx *= this.friction;
+                this.vy *= this.friction;
+                
+                // Bounce off walls (Left/Right)
+                if (this.x - this.radius < 0) {
+                    this.x = this.radius;
+                    this.vx *= -0.7;
+                } else if (this.x + this.radius > canvas.width) {
+                    this.x = canvas.width - this.radius;
+                    this.vx *= -0.7;
+                }
+                
+                // Bounce off ceiling
+                if (this.y - this.radius < 0) {
+                    this.y = this.radius;
+                    this.vy *= -0.5;
+                }
+                
+                // Fall off bottom = Game Over
+                if (this.y > canvas.height + 20) {
+                    gameOver();
+                }
+            },
+            
+            draw: function() {
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fillStyle = "#ffffff";
+                ctx.shadowBlur = 20;
+                ctx.shadowColor = "#ffffff";
+                ctx.fill();
+                ctx.shadowBlur = 0; // reset
+            }
+        };
+
+        // Visual Pulses
+        let pulses = [];
+        
+        // Obstacles & Collectibles
+        let entities = [];
+
+        function spawnEntity() {
+            // 70% chance for bad (red spike), 30% chance for good (green diamond)
+            let isGood = Math.random() < 0.3;
+            entities.push({
+                x: Math.random() * (canvas.width - 40) + 20,
+                y: -20,
+                radius: isGood ? 10 : 15,
+                type: isGood ? 'point' : 'danger',
+                vy: Math.random() * 2 + 1.5 // falling speed
+            });
+        }
+
+        // Input: The Core Mechanic
+        // Changed from canvas.addEventListener to document.addEventListener
+        document.addEventListener("mousedown", (e) => {
+            if (gameState === 'start' || gameState === 'gameover') {
+                resetGame();
+                return;
+            }
+
+            if (energy >= energyCost) {
+                // Deduct energy
+                energy -= energyCost;
+                
+                // Get click coordinates relative to canvas
+                const rect = canvas.getBoundingClientRect();
+                const clickX = e.clientX - rect.left;
+                const clickY = e.clientY - rect.top;
+
+                // Add visual pulse
+                pulses.push({ x: clickX, y: clickY, radius: 0, alpha: 1 });
+
+                // Calculate physics vector
+                let dx = core.x - clickX;
+                let dy = core.y - clickY;
+                let distance = Math.sqrt(dx * dx + dy * dy);
+                
+                // Prevent division by zero if clicked exactly on core
+                if (distance === 0) distance = 0.1;
+
+                // Force decreases over distance. Max range: 150px
+                let maxRange = 150;
+                if (distance < maxRange) {
+                    let force = (maxRange - distance) * 0.12; 
+                    
+                    // Apply force to core's velocity
+                    core.vx += (dx / distance) * force;
+                    core.vy += (dy / distance) * force;
+                }
+            }
+        });
+
+        function resetGame() {
+            core.x = 200;
+            core.y = 300;
+            core.vx = 0;
+            core.vy = 0;
+            energy = 100;
+            score = 0;
+            frames = 0;
+            entities = [];
+            pulses = [];
+            document.getElementById("score").innerText = score;
+            document.getElementById("overlay").style.display = "none";
+            gameState = 'playing';
+        }
+
+        function gameOver() {
+            gameState = 'gameover';
+            document.getElementById("overlay").style.display = "flex";
+            document.getElementById("overlay").innerHTML = `
+                <h1 class="text-glow" style="color: #ff3333;">SYSTEM FAILURE</h1>
+                <p>The core was lost.</p>
+                <h2 style="color: #00ffaa;">Final Score: ${score}</h2>
+                <p style="color: white; font-weight: bold; margin-top: 20px;">Click to Restart</p>
+            `;
+        }
+
+        function updateUI() {
+            document.getElementById("energyBar").style.width = (energy / maxEnergy * 100) + "%";
+            // Change color if too low
+            if (energy < energyCost) {
+                document.getElementById("energyBar").style.background = "#ff3333";
+                document.getElementById("energyBar").style.boxShadow = "0 0 10px #ff3333";
+            } else {
+                document.getElementById("energyBar").style.background = "#00ffff";
+                document.getElementById("energyBar").style.boxShadow = "0 0 10px #00ffff";
+            }
+        }
+
+        // Main Game Loop
+        function loop() {
+            // Draw background with slight trail effect
+            ctx.fillStyle = "rgba(10, 10, 26, 0.3)";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            if (gameState === 'playing') {
+                // Update Energy
+                if (energy < maxEnergy) energy += energyRegen;
+                if (energy > maxEnergy) energy = maxEnergy;
+                updateUI();
+
+                // Core Physics
+                core.update();
+                
+                // Spawn Entities
+                if (frames % 60 === 0) spawnEntity(); // 1 per second
+
+                // Update and Draw Entities
+                for (let i = entities.length - 1; i >= 0; i--) {
+                    let ent = entities[i];
+                    ent.y += ent.vy;
+
+                    // Draw
+                    ctx.beginPath();
+                    if (ent.type === 'point') {
+                        // Draw Diamond
+                        ctx.moveTo(ent.x, ent.y - ent.radius);
+                        ctx.lineTo(ent.x + ent.radius, ent.y);
+                        ctx.lineTo(ent.x, ent.y + ent.radius);
+                        ctx.lineTo(ent.x - ent.radius, ent.y);
+                        ctx.fillStyle = "#00ffaa";
+                        ctx.shadowColor = "#00ffaa";
+                    } else {
+                        // Draw Triangle Spike
+                        ctx.moveTo(ent.x, ent.y - ent.radius);
+                        ctx.lineTo(ent.x + ent.radius, ent.y + ent.radius);
+                        ctx.lineTo(ent.x - ent.radius, ent.y + ent.radius);
+                        ctx.fillStyle = "#ff3333";
+                        ctx.shadowColor = "#ff3333";
+                    }
+                    ctx.closePath();
+                    ctx.shadowBlur = 10;
+                    ctx.fill();
+                    ctx.shadowBlur = 0;
+
+                    // Collision Detection
+                    let dx = core.x - ent.x;
+                    let dy = core.y - ent.y;
+                    let dist = Math.sqrt(dx * dx + dy * dy);
+
+                    if (dist < core.radius + ent.radius - 2) {
+                        if (ent.type === 'point') {
+                            score += 10;
+                            document.getElementById("score").innerText = score;
+                            // Small energy boost on collect
+                            energy = Math.min(maxEnergy, energy + 15);
+                        } else {
+                            gameOver(); // Hit a spike
+                        }
+                        entities.splice(i, 1);
+                        continue;
+                    }
+
+                    // Remove if off screen
+                    if (ent.y > canvas.height + 20) {
+                        entities.splice(i, 1);
+                    }
+                }
+
+                core.draw();
+                frames++;
+            }
+
+            // Update and Draw Visual Pulses (done even if game over so it looks cool)
+            for (let i = pulses.length - 1; i >= 0; i--) {
+                let p = pulses[i];
+                p.radius += 5;
+                p.alpha -= 0.05;
+
+                if (p.alpha <= 0) {
+                    pulses.splice(i, 1);
+                } else {
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+                    ctx.strokeStyle = `rgba(0, 255, 255, ${p.alpha})`;
+                    ctx.lineWidth = 3;
+                    ctx.stroke();
+                }
+            }
+
+            requestAnimationFrame(loop);
+        }
+
+        // Start Loop
+        loop();
+    </script>
+</body>
+</html>
